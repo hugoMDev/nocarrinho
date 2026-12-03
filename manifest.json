@@ -1,0 +1,21 @@
+{
+  "name": "NoCarrinho - Controle de Compras",
+  "short_name": "NoCarrinho",
+  "description": "Controle de compras de supermercado em tempo real com leitor de etiquetas via câmera e OCR.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0f14",
+  "theme_color": "#0b0f14",
+  "lang": "pt-BR",
+  "categories": ["shopping", "finance", "utilities"],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

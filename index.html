@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f14" />
+  <meta name="description" content="NoCarrinho - Controle de compras de supermercado em tempo real com leitor de etiquetas via câmera e OCR." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="NoCarrinho" />
+  <title>NoCarrinho — Controle de Compras</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="stylesheet" href="./style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <!-- Cabeçalho fixo no topo -->
+  <header class="app-header" aria-label="Resumo do orçamento e carrinho">
+    <div class="header-top">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="9" cy="20" r="1.5"></circle>
+            <circle cx="17" cy="20" r="1.5"></circle>
+            <path d="M2.5 3.5h2.8l2.2 11.2a1.5 1.5 0 0 0 1.5 1.2h8.8a1.5 1.5 0 0 0 1.45-1.14L21 7.5H6.2"></path>
+          </svg>
+        </span>
+        <div>
+          <h1 class="brand-title">NoCarrinho</h1>
+          <span class="brand-subtitle" id="header-item-count">0 itens no carrinho</span>
+        </div>
+      </div>
+
+      <label class="budget-field" for="budget-input">
+        <span class="budget-label">Orçamento</span>
+        <div class="budget-input-wrap">
+          <span class="currency-prefix">R$</span>
+          <input
+            type="text"
+            id="budget-input"
+            inputmode="decimal"
+            autocomplete="off"
+            placeholder="0,00"
+            aria-label="Orçamento máximo da compra em reais"
+          />
+        </div>
+      </label>
+    </div>
+
+    <div class="metrics-row">
+      <div class="metric-card">
+        <span class="metric-label">Total no Carrinho</span>
+        <strong class="metric-value" id="total-value">R$ 0,00</strong>
+      </div>
+      <div class="metric-card metric-card-right">
+        <span class="metric-label" id="remaining-label">Saldo Restante</span>
+        <strong class="metric-value" id="remaining-value">R$ 0,00</strong>
+      </div>
+    </div>
+
+    <div class="progress-section">
+      <div class="progress-track" role="progressbar" aria-label="Uso do orçamento" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="budget-progressbar">
+        <div class="progress-fill status-safe" id="progress-fill" style="width: 0%;"></div>
+      </div>
+      <div class="progress-meta">
+        <span id="progress-status-text">Defina seu orçamento acima</span>
+        <strong id="progress-percent">0%</strong>
+      </div>
+    </div>
+  </header>
+
+  <!-- Conteúdo principal: Lista do carrinho -->
+  <main class="cart-main">
+    <div class="list-toolbar">
+      <h2 class="section-title">Itens da Compra</h2>
+      <button type="button" class="btn-clear-cart" id="btn-clear-cart" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 11l3 3L22 4"></path>
+          <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+        </svg>
+        <span>Finalizar / Limpar Compra</span>
+      </button>
+    </div>
+
+    <section class="empty-state" id="empty-state" aria-live="polite">
+      <div class="empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 7V5a2 2 0 0 1 2-2h2"></path>
+          <path d="M17 3h2a2 2 0 0 1 2 2v2"></path>
+          <path d="M21 17v2a2 2 0 0 1-2 2h-2"></path>
+          <path d="M7 21H5a2 2 0 0 1-2-2v-2"></path>
+          <rect x="7" y="8" width="10" height="8" rx="1.5"></rect>
+          <path d="M10 12h4"></path>
+        </svg>
+      </div>
+      <h3>Seu carrinho está vazio</h3>
+      <p>Toque em <strong>Escanear Etiqueta</strong> para ler o preço na prateleira ou adicione itens manualmente.</p>
+    </section>
+
+    <ul class="cart-list" id="cart-list" aria-label="Lista de produtos no carrinho"></ul>
+  </main>
+
+  <!-- Barra de ações fixa no rodapé (uso com uma mão) -->
+  <nav class="bottom-actions" aria-label="Ações principais">
+    <button type="button" class="btn-secondary-action" id="btn-manual">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 5v14"></path>
+        <path d="M5 12h14"></path>
+      </svg>
+      <span>Adicionar Manual</span>
+    </button>
+
+    <button type="button" class="btn-primary-scan" id="btn-scan">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 7V5a2 2 0 0 1 2-2h2"></path>
+        <path d="M17 3h2a2 2 0 0 1 2 2v2"></path>
+        <path d="M21 17v2a2 2 0 0 1-2 2h-2"></path>
+        <path d="M7 21H5a2 2 0 0 1-2-2v-2"></path>
+        <path d="M14.5 9.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"></path>
+        <path d="M7 15.5h10"></path>
+      </svg>
+      <span>Escanear Etiqueta</span>
+    </button>
+  </nav>
+
+  <!-- Overlay do Leitor de Etiquetas via Câmera -->
+  <div class="scanner-overlay" id="scanner-overlay" role="dialog" aria-modal="true" aria-label="Leitor de etiqueta pela câmera" hidden>
+    <video id="camera-video" autoplay playsinline muted></video>
+
+    <div class="scanner-ui">
+      <div class="scanner-top-bar">
+        <button type="button" class="icon-pill-btn" id="btn-close-scanner" aria-label="Fechar câmera">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+          </svg>
+          <span>Fechar</span>
+        </button>
+
+        <button type="button" class="icon-pill-btn" id="btn-torch" aria-label="Alternar lanterna" aria-pressed="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"></path>
+          </svg>
+          <span>Lanterna</span>
+        </button>
+      </div>
+
+      <div class="scanner-guide-stage">
+        <p class="scanner-hint">Enquadre o <strong>nome e o preço</strong> dentro da mira</p>
+        <div class="scanner-reticle" id="scanner-reticle">
+          <span class="reticle-corner tl"></span>
+          <span class="reticle-corner tr"></span>
+          <span class="reticle-corner bl"></span>
+          <span class="reticle-corner br"></span>
+          <span class="reticle-laser" aria-hidden="true"></span>
+        </div>
+      </div>
+
+      <div class="scanner-bottom-bar">
+        <div class="ocr-progress-box" id="ocr-status" hidden aria-live="polite">
+          <div class="ocr-spinner" aria-hidden="true"></div>
+          <div class="ocr-progress-info">
+            <span id="ocr-status-text">Preparando leitura...</span>
+            <div class="ocr-mini-bar">
+              <div class="ocr-mini-fill" id="ocr-mini-fill" style="width: 10%;"></div>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" class="btn-capture" id="btn-capture" aria-label="Capturar etiqueta">
+          <span class="capture-inner"></span>
+        </button>
+        <span class="capture-label" id="capture-label">Toque para ler a etiqueta</span>
+      </div>
+    </div>
+
+    <!-- Canvas oculto para recorte e pré-processamento (escala de cinza + alto contraste) -->
+    <canvas id="ocr-canvas" class="visually-hidden" aria-hidden="true"></canvas>
+  </div>
+
+  <!-- Modal de Confirmação Rápida / Adição Manual / Edição -->
+  <div class="modal-backdrop" id="item-modal" role="dialog" aria-modal="true" aria-labelledby="item-modal-title" hidden>
+    <div class="modal-sheet">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <h2 id="item-modal-title">Confirmar Etiqueta</h2>
+        <button type="button" class="btn-icon-close" id="btn-close-item-modal" aria-label="Fechar modal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="ocr-preview-card" id="ocr-preview-card" hidden>
+        <img id="ocr-preview-img" alt="Recorte processado da etiqueta" />
+        <div class="ocr-raw-wrap">
+          <span class="ocr-raw-label">Texto detectado</span>
+          <p class="ocr-raw-text" id="ocr-raw-text"></p>
+        </div>
+      </div>
+
+      <form id="item-form" novalidate>
+        <div class="form-group">
+          <label for="input-name">Nome do Produto</label>
+          <input
+            type="text"
+            id="input-name"
+            placeholder="Ex.: Arroz Tipo 1 5kg"
+            autocomplete="off"
+            required
+          />
+        </div>
+
+        <div class="form-row-split">
+          <div class="form-group">
+            <label for="input-price">Preço Unitário</label>
+            <div class="price-input-wrap">
+              <span class="currency-prefix">R$</span>
+              <input
+                type="text"
+                id="input-price"
+                inputmode="decimal"
+                placeholder="0,00"
+                autocomplete="off"
+                required
+              />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Quantidade</label>
+            <div class="qty-stepper" role="group" aria-label="Seletor de quantidade">
+              <button type="button" class="qty-btn" id="btn-qty-minus" aria-label="Diminuir quantidade">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                  <path d="M5 12h14"></path>
+                </svg>
+              </button>
+              <span class="qty-value" id="qty-value" aria-live="polite">1</span>
+              <button type="button" class="qty-btn" id="btn-qty-plus" aria-label="Aumentar quantidade">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                  <path d="M12 5v14M5 12h14"></path>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-subtotal-bar">
+          <span>Subtotal deste item</span>
+          <strong id="modal-subtotal">R$ 0,00</strong>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn-modal-secondary" id="btn-rescan" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+              <path d="M3 3v5h5"></path>
+            </svg>
+            <span>Ler de Novo</span>
+          </button>
+          <button type="submit" class="btn-modal-primary" id="btn-save-item">
+            Adicionar ao Carrinho
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal de Confirmação para Finalizar / Limpar Compra -->
+  <div class="modal-backdrop" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" hidden>
+    <div class="modal-sheet modal-sheet-compact">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="confirm-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 11l3 3L22 4"></path>
+          <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+        </svg>
+      </div>
+      <h2 id="confirm-modal-title">Finalizar e limpar compra?</h2>
+      <p class="confirm-desc" id="confirm-modal-desc">
+        Todos os itens da lista atual serão removidos. Seu orçamento configurado será mantido.
+      </p>
+      <div class="modal-actions">
+        <button type="button" class="btn-modal-secondary" id="btn-cancel-clear">Cancelar</button>
+        <button type="button" class="btn-modal-danger" id="btn-confirm-clear">Limpar Carrinho</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast de feedback -->
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
