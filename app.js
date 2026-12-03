@@ -20,10 +20,15 @@
   let ocrWorker = null;
   let toastTimeout = null;
 
-  // Formatador BRL
+  // Formatadores BRL
   const brlFormatter = new Intl.NumberFormat('pt-BR', {
     style: 'currency',
     currency: 'BRL'
+  });
+
+  const brlMaskFormatter = new Intl.NumberFormat('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
   });
 
   // Elementos do DOM
@@ -94,9 +99,35 @@
     return brlFormatter.format(num);
   }
 
-  function formatInputDecimal(value) {
+  function formatMaskedCurrency(value) {
     if (!Number.isFinite(value) || value <= 0) return '';
-    return value.toFixed(2).replace('.', ',');
+    return brlMaskFormatter.format(Math.round(value * 100) / 100);
+  }
+
+  /**
+   * Máscara de moeda estilo banco (centavos da direita para a esquerda).
+   * Ex.: digitar 1, 2, 9, 8 -> "12,98"; digitar 1, 2, 9, 8, 0, 0 -> "1.298,00".
+   */
+  function applyBankCurrencyMask(inputEl) {
+    const digits = inputEl.value.replace(/\D/g, '').slice(0, 10);
+    const cents = parseInt(digits, 10) || 0;
+
+    if (cents === 0) {
+      inputEl.value = '';
+      return 0;
+    }
+
+    const numericValue = cents / 100;
+    const formatted = brlMaskFormatter.format(numericValue);
+    inputEl.value = formatted;
+
+    // Mantém o cursor ao final para entrada contínua da direita para a esquerda
+    if (document.activeElement === inputEl && typeof inputEl.setSelectionRange === 'function') {
+      const len = formatted.length;
+      inputEl.setSelectionRange(len, len);
+    }
+
+    return numericValue;
   }
 
   function parseCurrency(raw) {
@@ -319,96 +350,203 @@
   }
 
   /* ========================================================================
-     Extração Inteligente via Regex (Preço e Nome do Produto)
+     Extração Inteligente via Regex + Filtro de Confiança do Tesseract.js
      ======================================================================== */
 
-  function parseShelfLabel(rawText) {
-    if (!rawText || typeof rawText !== 'string') {
-      return { name: '', price: 0 };
+  const MIN_OCR_CONFIDENCE = 65;
+
+  function extractPriceFromText(text) {
+    if (!text || typeof text !== 'string') {
+      return { matchedRaw: '', priceValue: 0 };
     }
 
-    const normalized = rawText
-      .replace(/\r/g, '\n')
-      .replace(/[|]/g, ' ')
-      .trim();
-
-    let matchedRaw = '';
-    let priceValue = 0;
+    const normalized = text.replace(/\r/g, '\n').replace(/[|]/g, ' ').trim();
 
     // 1. Prioridade: padrões com símbolo monetário (R$ 12,90 | RS 12,90 | $ 12.90)
     const currencyRegex = /(?:R\s*\$|R\s*S|R5|\$)\s*(\d{1,4}(?:\.\d{3})*\s*[,.]\s*\d{2})/gi;
     const currencyMatches = [...normalized.matchAll(currencyRegex)];
 
     if (currencyMatches.length > 0) {
-      // Escolhe o primeiro valor monetário válido encontrado
       const best = currencyMatches[0];
-      matchedRaw = best[0];
-      priceValue = parseCurrency(best[1].replace(/\s+/g, ''));
-    } else {
-      // 2. Fallback: padrão numérico de preço (ex: 12,90 ou 12.90), evitando medidas como 1,50kg / 2,00L
-      const genericPriceRegex = /(\d{1,4}\s*[,.]\s*\d{2})(?!\s*(?:kg|g|mg|ml|l|cm|mm|m)\b)/gi;
-      const genericMatches = [...normalized.matchAll(genericPriceRegex)];
+      return {
+        matchedRaw: best[0],
+        priceValue: parseCurrency(best[1].replace(/\s+/g, ''))
+      };
+    }
 
-      if (genericMatches.length > 0) {
-        // Prioriza o valor mais provável (geralmente o maior preço unitário ou o último destaque da etiqueta)
-        const candidates = genericMatches
-          .map((m) => ({
-            raw: m[0],
-            value: parseCurrency(m[1].replace(/\s+/g, ''))
-          }))
-          .filter((c) => c.value > 0 && c.value < 10000);
+    // 2. Fallback: padrão numérico de preço (ex: 12,90 ou 12.90), evitando medidas como 1,50kg / 2,00L
+    const genericPriceRegex = /(\d{1,4}\s*[,.]\s*\d{2})(?!\s*(?:kg|g|mg|ml|l|cm|mm|m)\b)/gi;
+    const genericMatches = [...normalized.matchAll(genericPriceRegex)];
 
-        if (candidates.length > 0) {
-          matchedRaw = candidates[0].raw;
-          priceValue = candidates[0].value;
-        }
+    if (genericMatches.length > 0) {
+      const candidates = genericMatches
+        .map((m) => ({
+          raw: m[0],
+          value: parseCurrency(m[1].replace(/\s+/g, ''))
+        }))
+        .filter((c) => c.value > 0 && c.value < 10000);
+
+      if (candidates.length > 0) {
+        return {
+          matchedRaw: candidates[0].raw,
+          priceValue: candidates[0].value
+        };
       }
     }
 
-    // Remove o preço extraído e ruídos comuns de etiquetas de supermercado para isolar o nome
-    let nameCandidate = normalized;
-    if (matchedRaw) {
-      nameCandidate = nameCandidate.replace(matchedRaw, ' ');
+    return { matchedRaw: '', priceValue: 0 };
+  }
+
+  function cleanProductNameLine(rawLine, matchedRawPrice) {
+    if (!rawLine || typeof rawLine !== 'string') return '';
+
+    let text = rawLine;
+    if (matchedRawPrice) {
+      text = text.replace(matchedRawPrice, ' ');
     }
 
-    nameCandidate = nameCandidate
-      // Remove outros preços secundários (ex: preço por kg)
-      .replace(/(?:R\s*\$|R\s*S|\$)?\s*\d{1,4}\s*[,.]\s*\d{2}\s*(?:\/\s*(?:kg|un|l|g))?/gi, ' ')
+    text = text
+      // Remove preços secundários (ex: preço por kg)
+      .replace(/(?:R\s*\$|R\s*S|R5|\$)?\s*\d{1,4}(?:\.\d{3})*\s*[,.]\s*\d{2}\s*(?:\/\s*(?:kg|un|l|g))?/gi, ' ')
       // Remove códigos de barras / EAN longos (7+ dígitos)
       .replace(/\b\d{7,}\b/g, ' ')
       // Remove datas (dd/mm/aa ou dd/mm/aaaa)
       .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, ' ')
-      // Remove termos comuns de etiqueta que não são o produto
+      // Remove termos comuns de etiqueta que não são o nome do produto
       .replace(/\b(?:R\$|RS|PRE[CÇ]O|OFERTA|POR|APENAS|CADA|UNID(?:ADE)?|COD(?:IGO)?|EAN|VALIDADE|KG\/L)\b/gi, ' ')
-      // Mantém letras (incluindo acentos PT-BR), números e espaços
+      // Remove símbolos isolados e ruídos gráficos (|, —, –, _, ~, •, etc.)
+      .replace(/[|—–_~*•·°ºª@#$^=+<>[\]{}()\\\/"'`:;!?]+/g, ' ')
+      // Mantém apenas letras PT-BR, dígitos, espaços, %, ponto decimal interno e hífen interno
       .replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9\s%.-]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
 
-    // Formata capitalização de forma legível se veio tudo em caixa alta
-    if (nameCandidate.length > 0) {
-      nameCandidate = nameCandidate
-        .split(' ')
-        .filter((word) => word.length > 0 && word !== '-' && word !== '.')
-        .map((word, idx) => {
-          // Mantém unidades de medida como 500g, 1L, 2kg
-          if (/^\d+(?:g|kg|ml|l|un|cm|mm|%)$/i.test(word)) {
-            return word.toLowerCase();
-          }
-          const lower = word.toLowerCase();
-          if (idx > 0 && ['de', 'da', 'do', 'das', 'dos', 'com', 'sem', 'e', 'em', 'para'].includes(lower)) {
-            return lower;
-          }
-          return lower.charAt(0).toUpperCase() + lower.slice(1);
-        })
-        .join(' ')
-        .slice(0, 65)
-        .trim();
+    // Remove pontuação solta e tokens de 1 caractere avulsos nas pontas (ex: "|", "—", "a", "I", "-")
+    let tokens = text
+      .split(' ')
+      .map((t) => t.replace(/^[-.,]+|[-.,]+$/g, ''))
+      .filter((t) => t.length > 0);
+
+    // Remove caracteres avulsos de 1 letra/símbolo no início
+    while (tokens.length > 0 && tokens[0].length === 1 && !/^\d$/.test(tokens[0])) {
+      tokens.shift();
+    }
+    // Remove caracteres avulsos de 1 letra/símbolo no fim
+    while (tokens.length > 0 && tokens[tokens.length - 1].length === 1 && !/^\d$/.test(tokens[tokens.length - 1])) {
+      tokens.pop();
+    }
+
+    // Remove letras avulsas de 1 caractere soltas no meio (mantendo apenas "e" ou dígitos como "Tipo 1")
+    tokens = tokens.filter((t, idx) => {
+      if (t.length > 1) return true;
+      if (/^\d$/.test(t)) return idx > 0; // mantém dígitos após uma palavra (ex: "Arroz Tipo 1")
+      return t.toLowerCase() === 'e';
+    });
+
+    if (tokens.length === 0) return '';
+
+    return tokens
+      .map((word, idx) => {
+        if (/^\d+(?:g|kg|ml|l|un|cm|mm|%)$/i.test(word)) {
+          return word.toLowerCase();
+        }
+        const lower = word.toLowerCase();
+        if (idx > 0 && ['de', 'da', 'do', 'das', 'dos', 'com', 'sem', 'e', 'em', 'para'].includes(lower)) {
+          return lower;
+        }
+        return lower.charAt(0).toUpperCase() + lower.slice(1);
+      })
+      .join(' ')
+      .slice(0, 65)
+      .trim();
+  }
+
+  function parseShelfLabel(ocrData) {
+    const rawText =
+      typeof ocrData === 'string'
+        ? ocrData
+        : ocrData && typeof ocrData.text === 'string'
+          ? ocrData.text
+          : '';
+
+    // 1. Filtra linhas e palavras com confidence >= 65 para ignorar ruídos de fundo e texturas
+    const confidentLines = [];
+
+    if (ocrData && Array.isArray(ocrData.lines) && ocrData.lines.length > 0) {
+      ocrData.lines.forEach((line) => {
+        if (!line) return;
+
+        if (Array.isArray(line.words) && line.words.length > 0) {
+          const goodWords = line.words.filter(
+            (w) => w && typeof w.text === 'string' && w.text.trim().length > 0 && (w.confidence || 0) >= MIN_OCR_CONFIDENCE
+          );
+          if (goodWords.length === 0) return;
+
+          const avgConfidence =
+            goodWords.reduce((sum, w) => sum + (w.confidence || 0), 0) / goodWords.length;
+          confidentLines.push({
+            text: goodWords.map((w) => w.text.trim()).join(' '),
+            confidence: avgConfidence
+          });
+        } else if (typeof line.text === 'string' && (line.confidence || 0) >= MIN_OCR_CONFIDENCE) {
+          confidentLines.push({
+            text: line.text.trim(),
+            confidence: line.confidence || 0
+          });
+        }
+      });
+    } else if (ocrData && Array.isArray(ocrData.words) && ocrData.words.length > 0) {
+      const goodWords = ocrData.words.filter(
+        (w) => w && typeof w.text === 'string' && w.text.trim().length > 0 && (w.confidence || 0) >= MIN_OCR_CONFIDENCE
+      );
+      if (goodWords.length > 0) {
+        const avgConfidence =
+          goodWords.reduce((sum, w) => sum + (w.confidence || 0), 0) / goodWords.length;
+        confidentLines.push({
+          text: goodWords.map((w) => w.text.trim()).join(' '),
+          confidence: avgConfidence
+        });
+      }
+    }
+
+    const filteredText = confidentLines.map((l) => l.text).join('\n').trim();
+
+    // 2. Extrai o preço: tenta primeiro no texto filtrado de alta confiança, com fallback no texto completo
+    let { matchedRaw, priceValue } = extractPriceFromText(filteredText);
+    if (priceValue <= 0 && rawText) {
+      ({ matchedRaw, priceValue } = extractPriceFromText(rawText));
+    }
+
+    // 3. Prioriza a linha com maior confiança e letras válidas para o Nome do Produto
+    const lineCandidates = confidentLines
+      .map((line) => {
+        const cleaned = cleanProductNameLine(line.text, matchedRaw);
+        const validLetters = (cleaned.match(/[A-Za-zÀ-ÖØ-öø-ÿ]/g) || []).length;
+        return {
+          cleaned,
+          confidence: line.confidence,
+          validLetters
+        };
+      })
+      .filter((c) => c.cleaned.length >= 2 && c.validLetters >= 2)
+      .sort((a, b) => {
+        // Prioriza confiança alta combinada com quantidade de letras válidas
+        const scoreA = a.confidence + Math.min(a.validLetters, 24) * 0.8;
+        const scoreB = b.confidence + Math.min(b.validLetters, 24) * 0.8;
+        return scoreB - scoreA;
+      });
+
+    let bestName = lineCandidates.length > 0 ? lineCandidates[0].cleaned : '';
+
+    // Fallback caso nenhuma linha isolada tenha passado e exista texto filtrado
+    if (!bestName && filteredText) {
+      bestName = cleanProductNameLine(filteredText, matchedRaw);
     }
 
     return {
-      name: nameCandidate,
-      price: priceValue
+      name: bestName,
+      price: priceValue,
+      filteredText: filteredText || rawText
     };
   }
 
@@ -625,7 +763,7 @@
 
     setOcrLoading(true, 'Lendo etiqueta...', 45);
     const { data } = await ocrWorker.recognize(els.ocrCanvas);
-    return data && data.text ? data.text.trim() : '';
+    return data || { text: '', lines: [], words: [] };
   }
 
   async function handleCaptureClick() {
@@ -638,8 +776,8 @@
       // Pausa o vídeo durante o OCR para economizar bateria e dar feedback de captura
       els.cameraVideo.pause();
 
-      const rawText = await runOcrOnCanvas();
-      const extracted = parseShelfLabel(rawText);
+      const ocrData = await runOcrOnCanvas();
+      const extracted = parseShelfLabel(ocrData);
 
       closeScanner();
       openItemModal({
@@ -648,7 +786,7 @@
         price: extracted.price,
         qty: 1,
         previewUrl: previewDataUrl,
-        rawText
+        rawText: extracted.filteredText
       });
 
       if (!extracted.price && !extracted.name) {
@@ -688,7 +826,7 @@
     currentQty = Math.max(1, qty);
 
     els.inputName.value = name;
-    els.inputPrice.value = price > 0 ? formatInputDecimal(price) : '';
+    els.inputPrice.value = price > 0 ? formatMaskedCurrency(price) : '';
     els.qtyValue.textContent = String(currentQty);
     updateModalSubtotal();
 
@@ -848,18 +986,17 @@
      ======================================================================== */
 
   function bindEvents() {
-    // Orçamento máximo em tempo real
+    // Orçamento máximo em tempo real com máscara bancária (centavos da direita para a esquerda)
     els.budgetInput.addEventListener('input', () => {
-      state.budget = parseCurrency(els.budgetInput.value);
+      state.budget = applyBankCurrencyMask(els.budgetInput);
       saveState();
       renderHeader();
     });
 
-    els.budgetInput.addEventListener('blur', () => {
-      if (state.budget > 0) {
-        els.budgetInput.value = formatInputDecimal(state.budget);
-      } else {
-        els.budgetInput.value = '';
+    els.budgetInput.addEventListener('focus', () => {
+      const len = els.budgetInput.value.length;
+      if (len > 0 && typeof els.budgetInput.setSelectionRange === 'function') {
+        requestAnimationFrame(() => els.budgetInput.setSelectionRange(len, len));
       }
     });
 
@@ -893,7 +1030,16 @@
       els.qtyValue.textContent = String(currentQty);
       updateModalSubtotal();
     });
-    els.inputPrice.addEventListener('input', updateModalSubtotal);
+    els.inputPrice.addEventListener('input', () => {
+      applyBankCurrencyMask(els.inputPrice);
+      updateModalSubtotal();
+    });
+    els.inputPrice.addEventListener('focus', () => {
+      const len = els.inputPrice.value.length;
+      if (len > 0 && typeof els.inputPrice.setSelectionRange === 'function') {
+        requestAnimationFrame(() => els.inputPrice.setSelectionRange(len, len));
+      }
+    });
     els.itemForm.addEventListener('submit', handleSaveItem);
 
     // Lista do carrinho
@@ -929,7 +1075,7 @@
   function init() {
     loadState();
     if (state.budget > 0) {
-      els.budgetInput.value = formatInputDecimal(state.budget);
+      els.budgetInput.value = formatMaskedCurrency(state.budget);
     }
     bindEvents();
     renderCart();
