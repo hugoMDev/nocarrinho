@@ -73,6 +73,8 @@
     itemForm: document.getElementById('item-form'),
     inputName: document.getElementById('input-name'),
     inputPrice: document.getElementById('input-price'),
+    detectedPricesBox: document.getElementById('detected-prices-box'),
+    detectedPricesList: document.getElementById('detected-prices-list'),
     btnQtyMinus: document.getElementById('btn-qty-minus'),
     btnQtyPlus: document.getElementById('btn-qty-plus'),
     qtyValue: document.getElementById('qty-value'),
@@ -355,65 +357,98 @@
 
   const MIN_OCR_CONFIDENCE = 65;
 
-  function extractPriceFromText(text) {
-    if (!text || typeof text !== 'string') {
-      return { matchedRaw: '', priceValue: 0 };
-    }
+  // Ignora linhas com preço por medida, fardo ou emissão de etiqueta
+  const NOISE_PRICE_LINE_REGEX =
+    /(?:\bpor\s*(?:1\s*)?(?:l|lt|litro|kg|quilo|100\s*g|100\s*ml|g|ml)\b|\/\s*(?:1\s*)?(?:l|lt|kg|100\s*g|100\s*ml)\b|\b100\s*(?:g|gr|ml)\b|\b(?:fd|fdo|fardo|fardos)\b|\bemiss[aã]o\b)/i;
 
-    const normalized = text.replace(/\r/g, '\n').replace(/[|]/g, ' ').trim();
+  const PRICE_VALUE_REGEX =
+    /(?:^|[^\d\/.,])(?:(?:R\s*\$|R\s*S|R5|\$)\s*)?(\d{1,4}(?:\.\d{3})*\s*[,.]\s*\d{2})(?!\d|[\/.,]\d|\s*(?:kg|g|gr|mg|ml|l|lt|cm|mm|m)\b)/gi;
 
-    // 1. Prioridade: padrões com símbolo monetário (R$ 12,90 | RS 12,90 | $ 12.90)
-    const currencyRegex = /(?:R\s*\$|R\s*S|R5|\$)\s*(\d{1,4}(?:\.\d{3})*\s*[,.]\s*\d{2})/gi;
-    const currencyMatches = [...normalized.matchAll(currencyRegex)];
-
-    if (currencyMatches.length > 0) {
-      const best = currencyMatches[0];
-      return {
-        matchedRaw: best[0],
-        priceValue: parseCurrency(best[1].replace(/\s+/g, ''))
-      };
-    }
-
-    // 2. Fallback: padrão numérico de preço (ex: 12,90 ou 12.90), evitando medidas como 1,50kg / 2,00L
-    const genericPriceRegex = /(\d{1,4}\s*[,.]\s*\d{2})(?!\s*(?:kg|g|mg|ml|l|cm|mm|m)\b)/gi;
-    const genericMatches = [...normalized.matchAll(genericPriceRegex)];
-
-    if (genericMatches.length > 0) {
-      const candidates = genericMatches
-        .map((m) => ({
-          raw: m[0],
-          value: parseCurrency(m[1].replace(/\s+/g, ''))
-        }))
-        .filter((c) => c.value > 0 && c.value < 10000);
-
-      if (candidates.length > 0) {
-        return {
-          matchedRaw: candidates[0].raw,
-          priceValue: candidates[0].value
-        };
-      }
-    }
-
-    return { matchedRaw: '', priceValue: 0 };
+  function isNoisePriceLine(line) {
+    if (!line || typeof line !== 'string') return false;
+    return NOISE_PRICE_LINE_REGEX.test(line);
   }
 
-  function cleanProductNameLine(rawLine, matchedRawPrice) {
+  function extractPricesFromText(text) {
+    if (!text || typeof text !== 'string') {
+      return { prices: [], defaultPrice: 0, matchedRaws: [] };
+    }
+
+    const lines = text
+      .replace(/\r/g, '\n')
+      .replace(/[|]/g, ' ')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    const uniqueByCents = new Map();
+    const matchedRaws = [];
+
+    lines.forEach((line) => {
+      if (isNoisePriceLine(line)) return;
+
+      const matches = [...line.matchAll(PRICE_VALUE_REGEX)];
+      matches.forEach((m) => {
+        const numericStr = (m[1] || '').replace(/\s+/g, '');
+        const value = parseCurrency(numericStr);
+        if (value > 0 && value < 10000) {
+          const cents = Math.round(value * 100);
+          if (!uniqueByCents.has(cents)) {
+            uniqueByCents.set(cents, cents / 100);
+          }
+          if (m[0]) {
+            matchedRaws.push(m[0].trim());
+          }
+        }
+      });
+    });
+
+    const prices = Array.from(uniqueByCents.values()).sort((a, b) => a - b);
+    const defaultPrice = prices.length > 0 ? prices[prices.length - 1] : 0;
+
+    return { prices, defaultPrice, matchedRaws };
+  }
+
+  function lineHasPriceValue(line) {
+    if (!line || typeof line !== 'string') return false;
+    const normalized = line.replace(/[|]/g, ' ');
+    const matches = [...normalized.matchAll(PRICE_VALUE_REGEX)];
+    return matches.some((m) => {
+      const value = parseCurrency((m[1] || '').replace(/\s+/g, ''));
+      return value > 0 && value < 10000;
+    });
+  }
+
+  function cleanProductNameLine(rawLine, matchedRaws = []) {
     if (!rawLine || typeof rawLine !== 'string') return '';
 
     let text = rawLine;
-    if (matchedRawPrice) {
-      text = text.replace(matchedRawPrice, ' ');
-    }
+    const rawList = Array.isArray(matchedRaws) ? matchedRaws : matchedRaws ? [matchedRaws] : [];
+    rawList.forEach((rawPrice) => {
+      if (rawPrice) {
+        text = text.split(rawPrice).join(' ');
+      }
+    });
 
     text = text
-      // Remove preços secundários (ex: preço por kg)
+      // Remove preços (ex: R$ 9,89 ou 9,59/kg)
       .replace(/(?:R\s*\$|R\s*S|R5|\$)?\s*\d{1,4}(?:\.\d{3})*\s*[,.]\s*\d{2}\s*(?:\/\s*(?:kg|un|l|g))?/gi, ' ')
+      // Remove símbolo R$ isolado
+      .replace(/R\s*\$/gi, ' ')
       // Remove códigos de barras / EAN longos (7+ dígitos)
       .replace(/\b\d{7,}\b/g, ' ')
       // Remove datas (dd/mm/aa ou dd/mm/aaaa)
       .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, ' ')
-      // Remove termos comuns de etiqueta que não são o nome do produto
-      .replace(/\b(?:R\$|RS|PRE[CÇ]O|OFERTA|POR|APENAS|CADA|UNID(?:ADE)?|COD(?:IGO)?|EAN|VALIDADE|KG\/L)\b/gi, ' ')
+      // Remove expressões comuns de etiqueta de atacarejo/supermercado
+      .replace(/\bA\s+UNIDADE\b/gi, ' ')
+      .replace(/\bA\s+PARTIR\s+DE\b/gi, ' ')
+      .replace(/\bCART[AÃ]O\s+(?:DA\s+)?LOJA\b/gi, ' ')
+      .replace(/\bPRE[CÇ]O\s+(?:DE\s+)?(?:ATACADO|VAREJO|UNIT[AÁ]RIO)\b/gi, ' ')
+      // Remove termos isolados de etiqueta que não são o nome do produto
+      .replace(
+        /\b(?:RS|ATACADO|VAREJO|PRE[CÇ]O|OFERTA|POR|APENAS|CADA|UNID(?:ADE)?S?|COD(?:IGO)?|EAN|VALIDADE|EMISS[AÃ]O|FARDO|FARDOS|FD|FDO|KG\/L)\b/gi,
+        ' '
+      )
       // Remove símbolos isolados e ruídos gráficos (|, —, –, _, ~, •, etc.)
       .replace(/[|—–_~*•·°ºª@#$^=+<>[\]{}()\\\/"'`:;!?]+/g, ' ')
       // Mantém apenas letras PT-BR, dígitos, espaços, %, ponto decimal interno e hífen interno
@@ -461,6 +496,20 @@
       .trim();
   }
 
+  function findFirstValidProductName(lines, matchedRaws) {
+    for (let i = 0; i < lines.length; i += 1) {
+      const lineText = typeof lines[i] === 'string' ? lines[i] : lines[i].text;
+      if (!lineText || isNoisePriceLine(lineText)) continue;
+
+      const cleaned = cleanProductNameLine(lineText, matchedRaws);
+      const validLetters = (cleaned.match(/[A-Za-zÀ-ÖØ-öø-ÿ]/g) || []).length;
+      if (cleaned.length >= 2 && validLetters >= 2) {
+        return cleaned;
+      }
+    }
+    return '';
+  }
+
   function parseShelfLabel(ocrData) {
     const rawText =
       typeof ocrData === 'string'
@@ -469,12 +518,13 @@
           ? ocrData.text
           : '';
 
-    // 1. Filtra linhas e palavras com confidence >= 65 para ignorar ruídos de fundo e texturas
+    // 1. Filtra linhas e palavras com confidence >= 65 preservando ordem vertical (topo -> base)
     const confidentLines = [];
 
     if (ocrData && Array.isArray(ocrData.lines) && ocrData.lines.length > 0) {
-      ocrData.lines.forEach((line) => {
+      ocrData.lines.forEach((line, idx) => {
         if (!line) return;
+        const y0 = line.bbox && typeof line.bbox.y0 === 'number' ? line.bbox.y0 : idx;
 
         if (Array.isArray(line.words) && line.words.length > 0) {
           const goodWords = line.words.filter(
@@ -486,12 +536,16 @@
             goodWords.reduce((sum, w) => sum + (w.confidence || 0), 0) / goodWords.length;
           confidentLines.push({
             text: goodWords.map((w) => w.text.trim()).join(' '),
-            confidence: avgConfidence
+            confidence: avgConfidence,
+            y0,
+            idx
           });
         } else if (typeof line.text === 'string' && (line.confidence || 0) >= MIN_OCR_CONFIDENCE) {
           confidentLines.push({
             text: line.text.trim(),
-            confidence: line.confidence || 0
+            confidence: line.confidence || 0,
+            y0,
+            idx
           });
         }
       });
@@ -504,48 +558,55 @@
           goodWords.reduce((sum, w) => sum + (w.confidence || 0), 0) / goodWords.length;
         confidentLines.push({
           text: goodWords.map((w) => w.text.trim()).join(' '),
-          confidence: avgConfidence
+          confidence: avgConfidence,
+          y0: 0,
+          idx: 0
         });
       }
     }
 
+    // Ordena do topo para a base da imagem capturada
+    confidentLines.sort((a, b) => (a.y0 !== b.y0 ? a.y0 - b.y0 : a.idx - b.idx));
+
     const filteredText = confidentLines.map((l) => l.text).join('\n').trim();
 
-    // 2. Extrai o preço: tenta primeiro no texto filtrado de alta confiança, com fallback no texto completo
-    let { matchedRaw, priceValue } = extractPriceFromText(filteredText);
-    if (priceValue <= 0 && rawText) {
-      ({ matchedRaw, priceValue } = extractPriceFromText(rawText));
+    // 2. Extrai todos os preços únicos válidos (ignorando linhas de medida/fardo/emissão)
+    let { prices, defaultPrice, matchedRaws } = extractPricesFromText(filteredText);
+    if (prices.length === 0 && rawText) {
+      ({ prices, defaultPrice, matchedRaws } = extractPricesFromText(rawText));
     }
 
-    // 3. Prioriza a linha com maior confiança e letras válidas para o Nome do Produto
-    const lineCandidates = confidentLines
-      .map((line) => {
-        const cleaned = cleanProductNameLine(line.text, matchedRaw);
-        const validLetters = (cleaned.match(/[A-Za-zÀ-ÖØ-öø-ÿ]/g) || []).length;
-        return {
-          cleaned,
-          confidence: line.confidence,
-          validLetters
-        };
-      })
-      .filter((c) => c.cleaned.length >= 2 && c.validLetters >= 2)
-      .sort((a, b) => {
-        // Prioriza confiança alta combinada com quantidade de letras válidas
-        const scoreA = a.confidence + Math.min(a.validLetters, 24) * 0.8;
-        const scoreB = b.confidence + Math.min(b.validLetters, 24) * 0.8;
-        return scoreB - scoreA;
-      });
+    // 3. Nome do Produto: prioriza a primeira linha válida no topo (acima dos valores numéricos)
+    const firstPriceLineIdx = confidentLines.findIndex((line) => lineHasPriceValue(line.text));
+    const topLinesBeforePrice =
+      firstPriceLineIdx > 0 ? confidentLines.slice(0, firstPriceLineIdx) : [];
 
-    let bestName = lineCandidates.length > 0 ? lineCandidates[0].cleaned : '';
+    let bestName = findFirstValidProductName(topLinesBeforePrice, matchedRaws);
 
-    // Fallback caso nenhuma linha isolada tenha passado e exista texto filtrado
-    if (!bestName && filteredText) {
-      bestName = cleanProductNameLine(filteredText, matchedRaw);
+    // Fallback: primeira linha válida do topo para baixo entre todas as linhas confiáveis
+    if (!bestName) {
+      bestName = findFirstValidProductName(confidentLines, matchedRaws);
+    }
+
+    // Fallback adicional: texto bruto linha a linha (acima dos preços primeiro)
+    if (!bestName && rawText) {
+      const rawLines = rawText
+        .replace(/\r/g, '\n')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const rawFirstPriceIdx = rawLines.findIndex((line) => lineHasPriceValue(line));
+      const rawTopLines = rawFirstPriceIdx > 0 ? rawLines.slice(0, rawFirstPriceIdx) : [];
+
+      bestName =
+        findFirstValidProductName(rawTopLines, matchedRaws) ||
+        findFirstValidProductName(rawLines, matchedRaws);
     }
 
     return {
       name: bestName,
-      price: priceValue,
+      price: defaultPrice,
+      prices,
       filteredText: filteredText || rawText
     };
   }
@@ -784,6 +845,7 @@
         mode: 'ocr',
         name: extracted.name,
         price: extracted.price,
+        detectedPrices: extracted.prices,
         qty: 1,
         previewUrl: previewDataUrl,
         rawText: extracted.filteredText
@@ -812,11 +874,50 @@
     els.modalSubtotal.textContent = formatBRL(subtotal);
   }
 
+  function syncActivePriceChip() {
+    const currentPrice = parseCurrency(els.inputPrice.value);
+    const chips = els.detectedPricesList.querySelectorAll('.price-chip');
+    chips.forEach((chip) => {
+      const chipPrice = parseFloat(chip.dataset.price);
+      const isSelected = Number.isFinite(chipPrice) && Math.abs(chipPrice - currentPrice) < 0.001;
+      chip.classList.toggle('is-active', isSelected);
+      chip.setAttribute('aria-pressed', String(isSelected));
+    });
+  }
+
+  function renderDetectedPriceChips(prices = [], selectedPrice = 0) {
+    els.detectedPricesList.innerHTML = '';
+
+    if (!Array.isArray(prices) || prices.length === 0) {
+      els.detectedPricesBox.hidden = true;
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    prices.forEach((priceVal) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'price-chip';
+      btn.dataset.price = String(priceVal);
+      btn.textContent = formatBRL(priceVal);
+
+      const isSelected = Math.abs(priceVal - selectedPrice) < 0.001;
+      btn.classList.toggle('is-active', isSelected);
+      btn.setAttribute('aria-pressed', String(isSelected));
+
+      fragment.appendChild(btn);
+    });
+
+    els.detectedPricesList.appendChild(fragment);
+    els.detectedPricesBox.hidden = false;
+  }
+
   function openItemModal({
     mode = 'manual',
     id = null,
     name = '',
     price = 0,
+    detectedPrices = [],
     qty = 1,
     previewUrl = '',
     rawText = ''
@@ -837,16 +938,19 @@
       els.ocrPreviewCard.hidden = false;
       els.ocrPreviewImg.src = previewUrl;
       els.ocrRawText.textContent = rawText || 'Nenhum texto reconhecido.';
+      renderDetectedPriceChips(detectedPrices, price);
     } else if (mode === 'edit') {
       els.itemModalTitle.textContent = 'Editar Item';
       els.btnSaveItem.textContent = 'Salvar Alterações';
       els.btnRescan.hidden = true;
       els.ocrPreviewCard.hidden = true;
+      renderDetectedPriceChips([]);
     } else {
       els.itemModalTitle.textContent = 'Adicionar Manual';
       els.btnSaveItem.textContent = 'Adicionar ao Carrinho';
       els.btnRescan.hidden = true;
       els.ocrPreviewCard.hidden = true;
+      renderDetectedPriceChips([]);
     }
 
     els.itemModal.hidden = false;
@@ -1033,6 +1137,17 @@
     els.inputPrice.addEventListener('input', () => {
       applyBankCurrencyMask(els.inputPrice);
       updateModalSubtotal();
+      syncActivePriceChip();
+    });
+    els.detectedPricesList.addEventListener('click', (e) => {
+      const chip = e.target.closest('.price-chip');
+      if (!chip) return;
+      const chosenPrice = parseFloat(chip.dataset.price);
+      if (!Number.isFinite(chosenPrice) || chosenPrice <= 0) return;
+
+      els.inputPrice.value = formatMaskedCurrency(chosenPrice);
+      updateModalSubtotal();
+      syncActivePriceChip();
     });
     els.inputPrice.addEventListener('focus', () => {
       const len = els.inputPrice.value.length;

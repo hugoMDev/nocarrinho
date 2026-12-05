@@ -1130,6 +1130,63 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+/* Chips de Preços Detectados na Etiqueta */
+.detected-prices-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.detected-prices-box[hidden] {
+  display: none;
+}
+
+.detected-prices-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.detected-prices-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.price-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  border: 1.5px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 0.94rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  transition: transform 0.1s ease, background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.price-chip:active {
+  transform: scale(0.95);
+}
+
+.price-chip.is-active {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: var(--accent-green-bright);
+  color: var(--accent-green-bright);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.16);
+}
+
 .modal-subtotal-bar {
   display: flex;
   justify-content: space-between;

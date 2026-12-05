@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nocarrinho-v1';
+const CACHE_NAME = 'nocarrinho-v2';
 const RUNTIME_CACHE = 'nocarrinho-runtime-v1';
 
 const APP_SHELL_ASSETS = [
