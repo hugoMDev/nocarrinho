@@ -2,17 +2,24 @@
   'use strict';
 
   const STORAGE_KEY = 'nocarrinho_state_v1';
+  const HISTORY_STORAGE_KEY = 'nocarrinho_historico';
 
   // Estado da aplicação
   let state = {
     budget: 0,
+    market: '',
     items: []
   };
+
+  // Histórico de compras anteriores
+  let purchaseHistory = [];
 
   // Estado de UI temporário
   let modalMode = 'manual'; // 'ocr' | 'manual' | 'edit'
   let editingItemId = null;
   let currentQty = 1;
+  let activeHistoryTab = 'purchases';
+  const expandedPurchaseIds = new Set();
   let mediaStream = null;
   let videoTrack = null;
   let torchEnabled = false;
@@ -34,6 +41,9 @@
   // Elementos do DOM
   const els = {
     budgetInput: document.getElementById('budget-input'),
+    marketInput: document.getElementById('market-input'),
+    marketSuggestions: document.getElementById('market-suggestions'),
+    btnOpenHistory: document.getElementById('btn-open-history'),
     headerItemCount: document.getElementById('header-item-count'),
     totalValue: document.getElementById('total-value'),
     remainingLabel: document.getElementById('remaining-label'),
@@ -75,6 +85,10 @@
     inputPrice: document.getElementById('input-price'),
     detectedPricesBox: document.getElementById('detected-prices-box'),
     detectedPricesList: document.getElementById('detected-prices-list'),
+    priceHistoryAlert: document.getElementById('price-history-alert'),
+    priceHistoryAlertIcon: document.getElementById('price-history-alert-icon'),
+    priceHistoryAlertTitle: document.getElementById('price-history-alert-title'),
+    priceHistoryAlertSub: document.getElementById('price-history-alert-sub'),
     btnQtyMinus: document.getElementById('btn-qty-minus'),
     btnQtyPlus: document.getElementById('btn-qty-plus'),
     qtyValue: document.getElementById('qty-value'),
@@ -85,8 +99,26 @@
     // Modal de Confirmação
     confirmModal: document.getElementById('confirm-modal'),
     confirmModalDesc: document.getElementById('confirm-modal-desc'),
+    confirmMarketInput: document.getElementById('confirm-market-input'),
+    btnSaveAndClear: document.getElementById('btn-save-and-clear'),
     btnCancelClear: document.getElementById('btn-cancel-clear'),
     btnConfirmClear: document.getElementById('btn-confirm-clear'),
+
+    // Modal de Histórico e Comparador
+    historyModal: document.getElementById('history-modal'),
+    btnCloseHistoryModal: document.getElementById('btn-close-history-modal'),
+    tabBtnPurchases: document.getElementById('tab-btn-purchases'),
+    tabBtnCompare: document.getElementById('tab-btn-compare'),
+    tabPanelPurchases: document.getElementById('tab-panel-purchases'),
+    tabPanelCompare: document.getElementById('tab-panel-compare'),
+    purchasesEmpty: document.getElementById('purchases-empty'),
+    purchasesList: document.getElementById('purchases-list'),
+    compareSearchInput: document.getElementById('compare-search-input'),
+    compareSuggestions: document.getElementById('compare-suggestions'),
+    compareEmpty: document.getElementById('compare-empty'),
+    compareEmptyTitle: document.getElementById('compare-empty-title'),
+    compareEmptyDesc: document.getElementById('compare-empty-desc'),
+    compareResultsList: document.getElementById('compare-results-list'),
 
     // Toast
     toast: document.getElementById('toast')
@@ -164,6 +196,7 @@
       const parsed = JSON.parse(saved);
       if (parsed && typeof parsed === 'object') {
         state.budget = typeof parsed.budget === 'number' && parsed.budget >= 0 ? parsed.budget : 0;
+        state.market = typeof parsed.market === 'string' ? parsed.market : '';
         state.items = Array.isArray(parsed.items)
           ? parsed.items.filter(
               (it) =>
@@ -186,6 +219,223 @@
     } catch (err) {
       console.warn('Falha ao salvar no localStorage:', err);
     }
+  }
+
+  function loadHistory() {
+    try {
+      const saved = localStorage.getItem(HISTORY_STORAGE_KEY);
+      if (!saved) {
+        purchaseHistory = [];
+        return;
+      }
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        purchaseHistory = parsed.filter(
+          (entry) =>
+            entry &&
+            typeof entry.id === 'string' &&
+            typeof entry.date === 'string' &&
+            typeof entry.market === 'string' &&
+            typeof entry.total === 'number' &&
+            Array.isArray(entry.items)
+        );
+      } else {
+        purchaseHistory = [];
+      }
+    } catch (err) {
+      console.warn('Falha ao ler histórico:', err);
+      purchaseHistory = [];
+    }
+  }
+
+  function saveHistory() {
+    try {
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(purchaseHistory));
+    } catch (err) {
+      console.warn('Falha ao salvar histórico:', err);
+    }
+  }
+
+  function normalizeSearchText(str) {
+    if (!str || typeof str !== 'string') return '';
+    return str
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  const SEARCH_STOP_WORDS = new Set([
+    'de', 'da', 'do', 'das', 'dos', 'com', 'sem', 'em', 'para', 'por', 'e', 'a', 'o', 'un', 'ml', 'kg', 'gr'
+  ]);
+
+  function isSimilarProductName(query, target) {
+    const q = normalizeSearchText(query);
+    const t = normalizeSearchText(target);
+    if (q.length < 3 || !t) return false;
+    if (q === t) return true;
+    if (q.length >= 4 && t.includes(q)) return true;
+    if (t.length >= 4 && q.includes(t)) return true;
+
+    const qTokens = q.split(' ').filter((w) => w.length >= 2 && !SEARCH_STOP_WORDS.has(w));
+    const tTokens = t.split(' ').filter((w) => w.length >= 2 && !SEARCH_STOP_WORDS.has(w));
+    if (qTokens.length === 0 || tTokens.length === 0) return false;
+
+    const matched = qTokens.filter((qt) =>
+      tTokens.some((tt) => tt === qt || (qt.length >= 4 && tt.startsWith(qt)) || (tt.length >= 4 && qt.startsWith(tt)))
+    ).length;
+
+    if (qTokens.length === 1) {
+      return qTokens[0].length >= 4 && matched === 1;
+    }
+
+    return matched >= 2 && matched / qTokens.length >= 0.6;
+  }
+
+  function formatShortDate(isoDate) {
+    const d = new Date(isoDate);
+    if (Number.isNaN(d.getTime())) return '';
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    return `${dd}/${mm}`;
+  }
+
+  function formatFullDate(isoDate) {
+    const d = new Date(isoDate);
+    if (Number.isNaN(d.getTime())) return '';
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear();
+    return `${dd}/${mm}/${yyyy}`;
+  }
+
+  function formatDateTime(isoDate) {
+    const d = new Date(isoDate);
+    if (Number.isNaN(d.getTime())) return '';
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${formatFullDate(isoDate)} às ${hh}:${min}`;
+  }
+
+  function renderMarketSuggestions() {
+    if (!els.marketSuggestions) return;
+    const seen = new Set();
+    const markets = [];
+
+    purchaseHistory.forEach((entry) => {
+      const name = (entry.market || '').trim();
+      if (!name || name === 'Mercado não informado') return;
+      const key = normalizeSearchText(name);
+      if (key && !seen.has(key)) {
+        seen.add(key);
+        markets.push(name);
+      }
+    });
+
+    els.marketSuggestions.innerHTML = '';
+    const fragment = document.createDocumentFragment();
+    markets.forEach((marketName) => {
+      const opt = document.createElement('option');
+      opt.value = marketName;
+      fragment.appendChild(opt);
+    });
+    els.marketSuggestions.appendChild(fragment);
+  }
+
+  function findHistoricalPricesForProduct(productName) {
+    const matches = [];
+    if (!productName || normalizeSearchText(productName).length < 3) return matches;
+
+    purchaseHistory.forEach((purchase) => {
+      const purchaseTime = new Date(purchase.date).getTime() || 0;
+      const marketLabel = (purchase.market || '').trim() || 'Mercado não informado';
+      (purchase.items || []).forEach((item) => {
+        if (!item || typeof item.name !== 'string' || typeof item.price !== 'number') return;
+        if (isSimilarProductName(productName, item.name)) {
+          matches.push({
+            name: item.name,
+            price: item.price,
+            market: marketLabel,
+            date: purchase.date,
+            timestamp: purchaseTime
+          });
+        }
+      });
+    });
+
+    return matches;
+  }
+
+  function updatePriceHistoryAlert() {
+    const alertEl = els.priceHistoryAlert;
+    if (!alertEl) return;
+
+    const name = els.inputName.value.trim();
+    const matches = findHistoricalPricesForProduct(name);
+
+    if (matches.length === 0) {
+      alertEl.hidden = true;
+      return;
+    }
+
+    // Último preço pago (data mais recente)
+    const sortedByDate = [...matches].sort((a, b) => b.timestamp - a.timestamp);
+    const last = sortedByDate[0];
+
+    // Menor preço histórico (em caso de empate, o mais recente)
+    const sortedByPrice = [...matches].sort((a, b) =>
+      a.price !== b.price ? a.price - b.price : b.timestamp - a.timestamp
+    );
+    const lowest = sortedByPrice[0];
+
+    const currentPrice = parseCurrency(els.inputPrice.value);
+    const lowestDate = formatShortDate(lowest.date);
+    const lastDate = formatShortDate(last.date);
+    const sameRecord =
+      Math.abs(lowest.price - last.price) < 0.001 &&
+      lowest.market === last.market &&
+      lowestDate === lastDate;
+
+    alertEl.classList.remove('price-alert-good', 'price-alert-warn', 'price-alert-high', 'price-alert-info');
+
+    if (currentPrice > 0) {
+      const diffVsLowest = Math.round((currentPrice - lowest.price) * 100) / 100;
+
+      if (diffVsLowest <= 0) {
+        alertEl.classList.add('price-alert-good');
+        els.priceHistoryAlertIcon.textContent = '✓';
+        if (diffVsLowest < 0) {
+          els.priceHistoryAlertTitle.textContent = `Abaixo do menor histórico! (${formatBRL(Math.abs(diffVsLowest))} mais barato)`;
+          els.priceHistoryAlertSub.textContent = sameRecord
+            ? `Menor e último preço: ${formatBRL(lowest.price)} no ${lowest.market} em ${lowestDate}`
+            : `Menor preço: ${formatBRL(lowest.price)} no ${lowest.market} em ${lowestDate} • Último: ${formatBRL(last.price)} (${last.market})`;
+        } else {
+          els.priceHistoryAlertTitle.textContent = `Menor preço: ${formatBRL(lowest.price)} no ${lowest.market} em ${lowestDate}`;
+          els.priceHistoryAlertSub.textContent = sameRecord
+            ? 'Igual ao melhor preço já registrado no seu histórico.'
+            : `Último pago: ${formatBRL(last.price)} no ${last.market} em ${lastDate}`;
+        }
+      } else {
+        const pctHigher = lowest.price > 0 ? (diffVsLowest / lowest.price) * 100 : 100;
+        alertEl.classList.add(pctHigher > 10 ? 'price-alert-high' : 'price-alert-warn');
+        els.priceHistoryAlertIcon.textContent = '▲';
+        els.priceHistoryAlertTitle.textContent = `Subiu ${formatBRL(diffVsLowest)} vs ${lowest.market} (${lowestDate})`;
+        els.priceHistoryAlertSub.textContent = sameRecord
+          ? `Menor e último preço: ${formatBRL(lowest.price)} no ${lowest.market} em ${lowestDate}`
+          : `Menor preço: ${formatBRL(lowest.price)} (${lowest.market}) • Último pago: ${formatBRL(last.price)} (${last.market} em ${lastDate})`;
+      }
+    } else {
+      alertEl.classList.add('price-alert-info');
+      els.priceHistoryAlertIcon.textContent = 'i';
+      els.priceHistoryAlertTitle.textContent = `Menor preço: ${formatBRL(lowest.price)} no ${lowest.market} em ${lowestDate}`;
+      els.priceHistoryAlertSub.textContent = sameRecord
+        ? `Baseado em "${lowest.name}" no seu histórico.`
+        : `Último pago: ${formatBRL(last.price)} no ${last.market} em ${lastDate}`;
+    }
+
+    alertEl.hidden = false;
   }
 
   function showToast(message, isError = false) {
@@ -953,6 +1203,8 @@
       renderDetectedPriceChips([]);
     }
 
+    updatePriceHistoryAlert();
+
     els.itemModal.hidden = false;
     document.body.classList.add('no-scroll');
 
@@ -1067,7 +1319,8 @@
   function openConfirmClearModal() {
     const { total, totalUnits } = calculateTotals();
     const labelItens = totalUnits === 1 ? '1 item' : `${totalUnits} itens`;
-    els.confirmModalDesc.textContent = `Você tem ${labelItens} totalizando ${formatBRL(total)}. Deseja finalizar e limpar o carrinho atual?`;
+    els.confirmModalDesc.textContent = `Você tem ${labelItens} totalizando ${formatBRL(total)}. Salve no histórico para comparar preços depois ou apenas limpe o carrinho.`;
+    els.confirmMarketInput.value = state.market || '';
     els.confirmModal.hidden = false;
     document.body.classList.add('no-scroll');
   }
@@ -1077,12 +1330,356 @@
     document.body.classList.remove('no-scroll');
   }
 
+  function saveHistoryAndClearCart() {
+    if (state.items.length === 0) {
+      closeConfirmClearModal();
+      return;
+    }
+
+    const { total } = calculateTotals();
+    const marketName =
+      els.confirmMarketInput.value.trim() ||
+      state.market.trim() ||
+      'Mercado não informado';
+
+    const record = {
+      id: generateId(),
+      date: new Date().toISOString(),
+      market: marketName,
+      total,
+      items: state.items.map((it) => ({
+        name: it.name,
+        price: it.price,
+        qty: it.qty
+      }))
+    };
+
+    purchaseHistory.unshift(record);
+    saveHistory();
+    renderMarketSuggestions();
+
+    state.items = [];
+    state.market = '';
+    els.marketInput.value = '';
+    saveState();
+    renderCart();
+    closeConfirmClearModal();
+    showToast('Compra salva no histórico! Pronto para nova compra.');
+  }
+
   function confirmClearCart() {
     state.items = [];
     saveState();
     renderCart();
     closeConfirmClearModal();
-    showToast('Compra finalizada e carrinho limpo!');
+    showToast('Carrinho limpo (compra descartada).');
+  }
+
+  /* ========================================================================
+     Modal de Histórico de Compras e Comparador de Preços
+     ======================================================================== */
+
+  function openHistoryModal(initialTab = 'purchases') {
+    activeHistoryTab = initialTab;
+    switchHistoryTab(activeHistoryTab);
+    els.historyModal.hidden = false;
+    document.body.classList.add('no-scroll');
+  }
+
+  function closeHistoryModal() {
+    els.historyModal.hidden = true;
+    document.body.classList.remove('no-scroll');
+  }
+
+  function switchHistoryTab(tab) {
+    activeHistoryTab = tab === 'compare' ? 'compare' : 'purchases';
+    const isPurchases = activeHistoryTab === 'purchases';
+
+    els.tabBtnPurchases.classList.toggle('is-active', isPurchases);
+    els.tabBtnPurchases.setAttribute('aria-selected', String(isPurchases));
+    els.tabPanelPurchases.hidden = !isPurchases;
+
+    els.tabBtnCompare.classList.toggle('is-active', !isPurchases);
+    els.tabBtnCompare.setAttribute('aria-selected', String(!isPurchases));
+    els.tabPanelCompare.hidden = isPurchases;
+
+    if (isPurchases) {
+      renderPurchasesTab();
+    } else {
+      renderCompareSuggestions();
+      renderCompareTab();
+    }
+  }
+
+  function buildPurchaseSummaryText(purchase) {
+    const lines = [
+      `NoCarrinho — Resumo da Compra`,
+      `Mercado: ${purchase.market}`,
+      `Data: ${formatDateTime(purchase.date)}`,
+      '',
+      'Itens:'
+    ];
+
+    (purchase.items || []).forEach((it) => {
+      const sub = Math.round(it.price * it.qty * 100) / 100;
+      lines.push(`- ${it.qty}x ${it.name} (${formatBRL(it.price)} un.) = ${formatBRL(sub)}`);
+    });
+
+    lines.push('', `Total: ${formatBRL(purchase.total)}`);
+    return lines.join('\n');
+  }
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // fallback abaixo
+      }
+    }
+
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function renderPurchasesTab() {
+    const hasHistory = purchaseHistory.length > 0;
+    els.purchasesEmpty.hidden = hasHistory;
+
+    if (!hasHistory) {
+      els.purchasesList.innerHTML = '';
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+
+    purchaseHistory.forEach((purchase) => {
+      const isExpanded = expandedPurchaseIds.has(purchase.id);
+      const totalUnits = (purchase.items || []).reduce((acc, it) => acc + (it.qty || 0), 0);
+      const itemCountLabel =
+        totalUnits === 1 ? '1 item' : `${totalUnits} itens`;
+
+      const li = document.createElement('li');
+      li.className = 'purchase-card';
+      li.dataset.purchaseId = purchase.id;
+
+      const itemsHtml = (purchase.items || [])
+        .map((it) => {
+          const sub = it.price * it.qty;
+          return `
+            <div class="purchase-item-row">
+              <span class="purchase-item-name">${it.qty}x ${escapeHtml(it.name)}</span>
+              <span class="purchase-item-price">${formatBRL(it.price)} un. • ${formatBRL(sub)}</span>
+            </div>
+          `;
+        })
+        .join('');
+
+      li.innerHTML = `
+        <div class="purchase-card-head">
+          <div class="purchase-card-meta">
+            <h3 class="purchase-market">${escapeHtml(purchase.market)}</h3>
+            <div class="purchase-sub">
+              <span>${escapeHtml(formatDateTime(purchase.date))}</span>
+              <span>•</span>
+              <span>${itemCountLabel}</span>
+            </div>
+          </div>
+          <strong class="purchase-total">${formatBRL(purchase.total)}</strong>
+        </div>
+
+        <div class="purchase-card-actions">
+          <button type="button" class="btn-purchase-action" data-history-action="toggle" aria-expanded="${isExpanded}">
+            ${isExpanded ? 'Ocultar itens' : 'Ver itens'}
+          </button>
+          <button type="button" class="btn-purchase-action btn-purchase-copy" data-history-action="copy">
+            Copiar Resumo
+          </button>
+          <button type="button" class="btn-purchase-action btn-purchase-delete" data-history-action="delete" aria-label="Excluir compra de ${escapeHtml(purchase.market)}">
+            Excluir
+          </button>
+        </div>
+
+        <div class="purchase-items-wrap" ${isExpanded ? '' : 'hidden'}>
+          ${itemsHtml}
+        </div>
+      `;
+
+      fragment.appendChild(li);
+    });
+
+    els.purchasesList.innerHTML = '';
+    els.purchasesList.appendChild(fragment);
+  }
+
+  async function handlePurchasesListClick(event) {
+    const btn = event.target.closest('button[data-history-action]');
+    if (!btn) return;
+
+    const card = btn.closest('.purchase-card');
+    if (!card) return;
+
+    const id = card.dataset.purchaseId;
+    const purchase = purchaseHistory.find((p) => p.id === id);
+    if (!purchase) return;
+
+    const action = btn.dataset.historyAction;
+
+    if (action === 'toggle') {
+      if (expandedPurchaseIds.has(id)) {
+        expandedPurchaseIds.delete(id);
+      } else {
+        expandedPurchaseIds.add(id);
+      }
+      renderPurchasesTab();
+    } else if (action === 'copy') {
+      const summary = buildPurchaseSummaryText(purchase);
+      const copied = await copyTextToClipboard(summary);
+      showToast(copied ? 'Resumo copiado para a área de transferência!' : 'Não foi possível copiar o resumo.', !copied);
+    } else if (action === 'delete') {
+      purchaseHistory = purchaseHistory.filter((p) => p.id !== id);
+      expandedPurchaseIds.delete(id);
+      saveHistory();
+      renderMarketSuggestions();
+      renderPurchasesTab();
+      showToast('Registro excluído do histórico.');
+    }
+  }
+
+  function renderCompareSuggestions() {
+    if (!els.compareSuggestions) return;
+
+    const freq = new Map();
+    purchaseHistory.forEach((purchase) => {
+      (purchase.items || []).forEach((it) => {
+        if (!it || typeof it.name !== 'string') return;
+        const norm = normalizeSearchText(it.name);
+        if (norm.length < 3) return;
+        const existing = freq.get(norm);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          freq.set(norm, { label: it.name, count: 1 });
+        }
+      });
+    });
+
+    const topProducts = Array.from(freq.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+
+    if (topProducts.length === 0) {
+      els.compareSuggestions.hidden = true;
+      els.compareSuggestions.innerHTML = '';
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    topProducts.forEach((prod) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'compare-suggestion-chip';
+      chip.dataset.query = prod.label;
+      chip.textContent = prod.label;
+      fragment.appendChild(chip);
+    });
+
+    els.compareSuggestions.innerHTML = '';
+    els.compareSuggestions.appendChild(fragment);
+    els.compareSuggestions.hidden = false;
+  }
+
+  function renderCompareTab() {
+    const queryRaw = els.compareSearchInput.value.trim();
+    const queryNorm = normalizeSearchText(queryRaw);
+
+    if (purchaseHistory.length === 0) {
+      els.compareResultsList.innerHTML = '';
+      els.compareEmptyTitle.textContent = 'Sem histórico para comparar';
+      els.compareEmptyDesc.textContent = 'Salve suas compras no histórico para comparar os preços entre mercados.';
+      els.compareEmpty.hidden = false;
+      return;
+    }
+
+    if (queryNorm.length < 2) {
+      els.compareResultsList.innerHTML = '';
+      els.compareEmptyTitle.textContent = 'Digite o nome de um produto';
+      els.compareEmptyDesc.textContent = 'Compare o preço unitário pago em cada mercado e descubra onde saiu mais barato.';
+      els.compareEmpty.hidden = false;
+      return;
+    }
+
+    const matches = [];
+    purchaseHistory.forEach((purchase) => {
+      const purchaseTime = new Date(purchase.date).getTime() || 0;
+      const marketLabel = (purchase.market || '').trim() || 'Mercado não informado';
+      (purchase.items || []).forEach((item) => {
+        if (!item || typeof item.name !== 'string' || typeof item.price !== 'number') return;
+        const itemNorm = normalizeSearchText(item.name);
+        if (itemNorm.includes(queryNorm) || isSimilarProductName(queryRaw, item.name)) {
+          matches.push({
+            name: item.name,
+            price: item.price,
+            market: marketLabel,
+            date: purchase.date,
+            timestamp: purchaseTime
+          });
+        }
+      });
+    });
+
+    if (matches.length === 0) {
+      els.compareResultsList.innerHTML = '';
+      els.compareEmptyTitle.textContent = `Nenhum resultado para "${queryRaw}"`;
+      els.compareEmptyDesc.textContent = 'Tente buscar por uma palavra mais curta (ex: arroz, leite, café).';
+      els.compareEmpty.hidden = false;
+      return;
+    }
+
+    matches.sort((a, b) => (a.price !== b.price ? a.price - b.price : b.timestamp - a.timestamp));
+    const minPrice = matches[0].price;
+
+    els.compareEmpty.hidden = true;
+    const fragment = document.createDocumentFragment();
+
+    matches.forEach((entry) => {
+      const isCheapest = Math.abs(entry.price - minPrice) < 0.001;
+      const row = document.createElement('div');
+      row.className = `compare-row${isCheapest ? ' is-cheapest' : ''}`;
+
+      row.innerHTML = `
+        <div class="compare-row-info">
+          <span class="compare-row-name">${escapeHtml(entry.name)}</span>
+          <div class="compare-row-meta">
+            <span>${escapeHtml(entry.market)}</span>
+            <span>•</span>
+            <span>${escapeHtml(formatFullDate(entry.date))}</span>
+          </div>
+        </div>
+        <div class="compare-row-right">
+          <strong class="compare-row-price">${formatBRL(entry.price)}</strong>
+          ${isCheapest ? '<span class="cheapest-badge">Mais Barato</span>' : ''}
+        </div>
+      `;
+
+      fragment.appendChild(row);
+    });
+
+    els.compareResultsList.innerHTML = '';
+    els.compareResultsList.appendChild(fragment);
   }
 
   /* ========================================================================
@@ -1103,6 +1700,15 @@
         requestAnimationFrame(() => els.budgetInput.setSelectionRange(len, len));
       }
     });
+
+    // Mercado atual no cabeçalho
+    els.marketInput.addEventListener('input', () => {
+      state.market = els.marketInput.value;
+      saveState();
+    });
+
+    // Botão Histórico no topo
+    els.btnOpenHistory.addEventListener('click', () => openHistoryModal('purchases'));
 
     // Botões principais da barra inferior
     els.btnScan.addEventListener('click', openScanner);
@@ -1134,10 +1740,14 @@
       els.qtyValue.textContent = String(currentQty);
       updateModalSubtotal();
     });
+    els.inputName.addEventListener('input', () => {
+      updatePriceHistoryAlert();
+    });
     els.inputPrice.addEventListener('input', () => {
       applyBankCurrencyMask(els.inputPrice);
       updateModalSubtotal();
       syncActivePriceChip();
+      updatePriceHistoryAlert();
     });
     els.detectedPricesList.addEventListener('click', (e) => {
       const chip = e.target.closest('.price-chip');
@@ -1148,6 +1758,7 @@
       els.inputPrice.value = formatMaskedCurrency(chosenPrice);
       updateModalSubtotal();
       syncActivePriceChip();
+      updatePriceHistoryAlert();
     });
     els.inputPrice.addEventListener('focus', () => {
       const len = els.inputPrice.value.length;
@@ -1162,10 +1773,27 @@
 
     // Finalizar / Limpar Compra
     els.btnClearCart.addEventListener('click', openConfirmClearModal);
+    els.btnSaveAndClear.addEventListener('click', saveHistoryAndClearCart);
     els.btnCancelClear.addEventListener('click', closeConfirmClearModal);
     els.btnConfirmClear.addEventListener('click', confirmClearCart);
     els.confirmModal.addEventListener('click', (e) => {
       if (e.target === els.confirmModal) closeConfirmClearModal();
+    });
+
+    // Histórico e Comparador de Preços
+    els.btnCloseHistoryModal.addEventListener('click', closeHistoryModal);
+    els.historyModal.addEventListener('click', (e) => {
+      if (e.target === els.historyModal) closeHistoryModal();
+    });
+    els.tabBtnPurchases.addEventListener('click', () => switchHistoryTab('purchases'));
+    els.tabBtnCompare.addEventListener('click', () => switchHistoryTab('compare'));
+    els.purchasesList.addEventListener('click', handlePurchasesListClick);
+    els.compareSearchInput.addEventListener('input', renderCompareTab);
+    els.compareSuggestions.addEventListener('click', (e) => {
+      const chip = e.target.closest('.compare-suggestion-chip');
+      if (!chip) return;
+      els.compareSearchInput.value = chip.dataset.query || '';
+      renderCompareTab();
     });
 
     // Tecla Escape para fechar modais/scanner
@@ -1174,6 +1802,7 @@
       if (!els.scannerOverlay.hidden) closeScanner();
       else if (!els.itemModal.hidden) closeItemModal();
       else if (!els.confirmModal.hidden) closeConfirmClearModal();
+      else if (!els.historyModal.hidden) closeHistoryModal();
     });
   }
 
@@ -1189,9 +1818,14 @@
 
   function init() {
     loadState();
+    loadHistory();
     if (state.budget > 0) {
       els.budgetInput.value = formatMaskedCurrency(state.budget);
     }
+    if (state.market) {
+      els.marketInput.value = state.market;
+    }
+    renderMarketSuggestions();
     bindEvents();
     renderCart();
     registerServiceWorker();

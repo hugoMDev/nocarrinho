@@ -50,6 +50,37 @@
       </label>
     </div>
 
+    <div class="header-market-row">
+      <div class="market-field">
+        <span class="market-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 9l2-5h14l2 5"></path>
+            <path d="M3 9a2 2 0 0 0 2 2 2 2 0 0 0 2-2 2 2 0 0 0 2 2 2 2 0 0 0 2-2 2 2 0 0 0 2 2 2 2 0 0 0 2-2 2 2 0 0 0 2 2 2 2 0 0 0 2-2"></path>
+            <path d="M5 11v9h14v-9"></path>
+            <path d="M10 20v-5h4v5"></path>
+          </svg>
+        </span>
+        <input
+          type="text"
+          id="market-input"
+          list="market-suggestions"
+          autocomplete="off"
+          placeholder="Mercado atual (ex: Assaí)"
+          aria-label="Mercado atual da compra"
+        />
+        <datalist id="market-suggestions"></datalist>
+      </div>
+
+      <button type="button" class="btn-history-top" id="btn-open-history" aria-label="Abrir histórico de compras e comparador de preços">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+          <path d="M3 3v5h5"></path>
+          <path d="M12 7v5l3 2"></path>
+        </svg>
+        <span>Histórico</span>
+      </button>
+    </div>
+
     <div class="metrics-row">
       <div class="metric-card">
         <span class="metric-label">Total no Carrinho</span>
@@ -254,6 +285,14 @@
           <div class="detected-prices-list" id="detected-prices-list" role="group" aria-label="Preços encontrados na etiqueta"></div>
         </div>
 
+        <div class="price-history-alert" id="price-history-alert" role="status" aria-live="polite" hidden>
+          <span class="price-history-alert-icon" id="price-history-alert-icon" aria-hidden="true"></span>
+          <div class="price-history-alert-body">
+            <strong class="price-history-alert-title" id="price-history-alert-title"></strong>
+            <span class="price-history-alert-sub" id="price-history-alert-sub"></span>
+          </div>
+        </div>
+
         <div class="modal-subtotal-bar">
           <span>Subtotal deste item</span>
           <strong id="modal-subtotal">R$ 0,00</strong>
@@ -285,14 +324,109 @@
           <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
         </svg>
       </div>
-      <h2 id="confirm-modal-title">Finalizar e limpar compra?</h2>
+      <h2 id="confirm-modal-title">Finalizar ou limpar compra?</h2>
       <p class="confirm-desc" id="confirm-modal-desc">
-        Todos os itens da lista atual serão removidos. Seu orçamento configurado será mantido.
+        Escolha se deseja salvar esta compra no histórico para comparar preços depois ou apenas descartar os itens.
       </p>
-      <div class="modal-actions">
-        <button type="button" class="btn-modal-secondary" id="btn-cancel-clear">Cancelar</button>
-        <button type="button" class="btn-modal-danger" id="btn-confirm-clear">Limpar Carrinho</button>
+
+      <div class="confirm-market-field">
+        <label for="confirm-market-input">Supermercado desta compra</label>
+        <input
+          type="text"
+          id="confirm-market-input"
+          list="market-suggestions"
+          autocomplete="off"
+          placeholder="Ex.: Assaí, Atacadão, Carrefour..."
+        />
       </div>
+
+      <div class="confirm-actions-stack">
+        <button type="button" class="btn-modal-primary" id="btn-save-and-clear">
+          Salvar no Histórico e Nova Compra
+        </button>
+        <button type="button" class="btn-modal-danger" id="btn-confirm-clear">
+          Apenas Limpar (Descartar)
+        </button>
+        <button type="button" class="btn-modal-cancel-text" id="btn-cancel-clear">
+          Cancelar
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal de Histórico de Compras e Comparador de Preços -->
+  <div class="modal-backdrop" id="history-modal" role="dialog" aria-modal="true" aria-labelledby="history-modal-title" hidden>
+    <div class="modal-sheet modal-sheet-tall">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <h2 id="history-modal-title">Histórico e Preços</h2>
+        <button type="button" class="btn-icon-close" id="btn-close-history-modal" aria-label="Fechar histórico">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="history-tabs" role="tablist" aria-label="Seções do histórico">
+        <button
+          type="button"
+          class="history-tab is-active"
+          id="tab-btn-purchases"
+          role="tab"
+          aria-selected="true"
+          aria-controls="tab-panel-purchases"
+          data-tab="purchases"
+        >
+          Minhas Compras
+        </button>
+        <button
+          type="button"
+          class="history-tab"
+          id="tab-btn-compare"
+          role="tab"
+          aria-selected="false"
+          aria-controls="tab-panel-compare"
+          data-tab="compare"
+        >
+          Comparar Preços
+        </button>
+      </div>
+
+      <!-- Aba 1: Minhas Compras -->
+      <section class="history-panel" id="tab-panel-purchases" role="tabpanel" aria-labelledby="tab-btn-purchases">
+        <div class="history-empty" id="purchases-empty" hidden>
+          <p>Nenhuma compra salva no histórico ainda.</p>
+          <span>Ao finalizar uma compra, toque em <strong>Salvar no Histórico e Nova Compra</strong> para registrar seus preços.</span>
+        </div>
+        <ul class="purchases-list" id="purchases-list" aria-label="Lista de compras anteriores"></ul>
+      </section>
+
+      <!-- Aba 2: Comparar Preços -->
+      <section class="history-panel" id="tab-panel-compare" role="tabpanel" aria-labelledby="tab-btn-compare" hidden>
+        <div class="compare-search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <path d="m21 21-4.35-4.35"></path>
+          </svg>
+          <input
+            type="search"
+            id="compare-search-input"
+            placeholder="Buscar produto (ex: arroz, leite, café...)"
+            autocomplete="off"
+            aria-label="Buscar produto para comparar preços"
+          />
+        </div>
+
+        <div class="compare-suggestions" id="compare-suggestions" hidden></div>
+
+        <div class="history-empty" id="compare-empty" hidden>
+          <p id="compare-empty-title">Digite o nome de um produto</p>
+          <span id="compare-empty-desc">Compare o preço unitário pago em cada mercado e descubra onde saiu mais barato.</span>
+        </div>
+
+        <div class="compare-results-list" id="compare-results-list" aria-live="polite"></div>
+      </section>
     </div>
   </div>
 
