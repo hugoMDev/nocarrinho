@@ -26,6 +26,7 @@
   let isScanningOcr = false;
   let ocrWorker = null;
   let toastTimeout = null;
+  let deferredInstallPrompt = null;
 
   // Formatadores BRL
   const brlFormatter = new Intl.NumberFormat('pt-BR', {
@@ -43,6 +44,7 @@
     budgetInput: document.getElementById('budget-input'),
     marketInput: document.getElementById('market-input'),
     marketSuggestions: document.getElementById('market-suggestions'),
+    btnInstallApp: document.getElementById('btn-install-app'),
     btnOpenHistory: document.getElementById('btn-open-history'),
     headerItemCount: document.getElementById('header-item-count'),
     totalValue: document.getElementById('total-value'),
@@ -1707,6 +1709,11 @@
       saveState();
     });
 
+    // Botão Instalar App (PWA)
+    if (els.btnInstallApp) {
+      els.btnInstallApp.addEventListener('click', handleInstallAppClick);
+    }
+
     // Botão Histórico no topo
     els.btnOpenHistory.addEventListener('click', () => openHistoryModal('purchases'));
 
@@ -1806,6 +1813,49 @@
     });
   }
 
+  async function handleInstallAppClick() {
+    if (!deferredInstallPrompt) return;
+    try {
+      deferredInstallPrompt.prompt();
+      const { outcome } = await deferredInstallPrompt.userChoice;
+      if (outcome === 'accepted') {
+        els.btnInstallApp.hidden = true;
+      }
+    } catch (err) {
+      console.warn('Falha ao exibir prompt de instalação:', err);
+    } finally {
+      deferredInstallPrompt = null;
+      els.btnInstallApp.hidden = true;
+    }
+  }
+
+  function setupInstallPrompt() {
+    const isStandalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.navigator.standalone === true;
+
+    if (isStandalone && els.btnInstallApp) {
+      els.btnInstallApp.hidden = true;
+      return;
+    }
+
+    window.addEventListener('beforeinstallprompt', (event) => {
+      event.preventDefault();
+      deferredInstallPrompt = event;
+      if (els.btnInstallApp) {
+        els.btnInstallApp.hidden = false;
+      }
+    });
+
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      if (els.btnInstallApp) {
+        els.btnInstallApp.hidden = true;
+      }
+      showToast('NoCarrinho instalado com sucesso!');
+    });
+  }
+
   function registerServiceWorker() {
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
@@ -1828,6 +1878,7 @@
     renderMarketSuggestions();
     bindEvents();
     renderCart();
+    setupInstallPrompt();
     registerServiceWorker();
   }
 

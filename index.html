@@ -10,8 +10,9 @@
   <meta name="apple-mobile-web-app-title" content="NoCarrinho" />
   <title>NoCarrinho — Controle de Compras</title>
   <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
   <link rel="stylesheet" href="./style.css" />
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
   <script src="./app.js" defer></script>
@@ -70,6 +71,15 @@
         />
         <datalist id="market-suggestions"></datalist>
       </div>
+
+      <button type="button" class="btn-install-app" id="btn-install-app" aria-label="Instalar aplicativo NoCarrinho" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3v12"></path>
+          <path d="m7 10 5 5 5-5"></path>
+          <path d="M5 20h14"></path>
+        </svg>
+        <span>Instalar App</span>
+      </button>
 
       <button type="button" class="btn-history-top" id="btn-open-history" aria-label="Abrir histórico de compras e comparador de preços">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

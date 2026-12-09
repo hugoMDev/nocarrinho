@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nocarrinho-v3';
+const CACHE_NAME = 'nocarrinho-v4';
 const RUNTIME_CACHE = 'nocarrinho-runtime-v1';
 
 const APP_SHELL_ASSETS = [
@@ -7,7 +7,9 @@ const APP_SHELL_ASSETS = [
   './style.css',
   './app.js',
   './manifest.json',
-  './icon.svg'
+  './icon.svg',
+  './icon-192.png',
+  './icon-512.png'
 ];
 
 self.addEventListener('install', (event) => {
